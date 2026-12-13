@@ -9,6 +9,7 @@ import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
@@ -42,6 +43,7 @@ public class ChatServiceImpl implements ChatService {
      */
     @Override
     public Flux<ChatEventVO> chat(String question, String sessionId) {
+        String conversationId = ChatService.getConversationId(sessionId);
         String key = GENERATE_KEY_PREFIX + sessionId;
 
         return this.chatClient.prompt()
@@ -49,6 +51,7 @@ public class ChatServiceImpl implements ChatService {
                         .text(this.systemPromptConfig.getChatSystemMessage().get())
                         .params(Map.of("now", DateUtil.now()))
                 )
+                .advisors(advisor -> advisor.param(ChatMemory.CONVERSATION_ID, conversationId))
                 .user(question)
                 .stream()
                 .chatResponse()
