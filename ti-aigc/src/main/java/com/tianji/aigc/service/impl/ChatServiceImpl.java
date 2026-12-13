@@ -10,6 +10,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.memory.ChatMemory;
+import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
@@ -29,7 +30,7 @@ public class ChatServiceImpl implements ChatService {
     private static final String GENERATE_KEY_PREFIX = "aigc:chat:generate:";
     private static final Duration GENERATE_TTL = Duration.ofMinutes(10);
 
-
+    private final ChatMemory chatMemory;
     private final StringRedisTemplate stringRedisTemplate;
     private final SystemPromptConfig systemPromptConfig;
     private final ChatClient chatClient;
@@ -45,6 +46,8 @@ public class ChatServiceImpl implements ChatService {
     public Flux<ChatEventVO> chat(String question, String sessionId) {
         String conversationId = ChatService.getConversationId(sessionId);
         String key = GENERATE_KEY_PREFIX + sessionId;
+        // 大模型输出内容的缓存器，用于在输出中断后的数据存储
+        StringBuilder outputBuilder = new StringBuilder();
 
         return this.chatClient.prompt()
                 .system(promptSystem -> promptSystem
@@ -58,16 +61,31 @@ public class ChatServiceImpl implements ChatService {
                 .doFirst(() -> stringRedisTemplate.opsForValue().set(key, "1", GENERATE_TTL))// 流式生成开始时将会话id和生成状态放入Map
                 .doOnError(throwable -> stringRedisTemplate.delete(key))// 流式生成发生错误时将会话id和生成状态从Map中移除
                 .doOnComplete(() -> stringRedisTemplate.delete(key))// 流式生成完成时将会话id和生成状态从Map中移除
+                .doOnCancel(() -> {
+                    // 当输出被取消时，保存输出的内容到历史记录中
+                    this.saveStopHistoryRecord(conversationId, outputBuilder.toString());
+                })
                 .takeWhile(response -> stringRedisTemplate.hasKey(key))
                 .map(chatResponse ->
                 {
-                    var text = chatResponse.getResult().getOutput().getText();
+                    String text = chatResponse.getResult().getOutput().getText();
+                    // 追加到输出内容中
+                    outputBuilder.append(text);
+
                     return ChatEventVO.builder()
                             .eventData(text)
                             .eventType(ChatEventTypeEnum.DATA.getValue()).build();
                 }).concatWith(Flux.just(ChatEventVO.builder().eventType(ChatEventTypeEnum.STOP.getValue()).build()));
     }
-
+    /**
+     * 保存停止输出的记录
+     *
+     * @param conversationId 会话id
+     * @param content        大模型输出的内容
+     */
+    private void saveStopHistoryRecord(String conversationId, String content) {
+        this.chatMemory.add(conversationId, new AssistantMessage(content));
+    }
     @Override
     public void stop(String sessionId) {
         // 移除标记
