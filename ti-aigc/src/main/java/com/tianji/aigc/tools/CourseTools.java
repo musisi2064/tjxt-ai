@@ -19,6 +19,7 @@ import java.util.Optional;
 @RequiredArgsConstructor
 @Component
 public class CourseTools {
+
     private final CourseClient courseClient;
 
     @Tool(description = Constant.Tools.QUERY_COURSE_BY_ID)
