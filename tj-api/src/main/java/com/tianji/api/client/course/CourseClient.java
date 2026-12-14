@@ -79,4 +79,5 @@ public interface CourseClient {
     @GetMapping("/courses/baseInfo/{id}")
     CourseBaseInfoDTO baseInfo(@PathVariable("id") Long id,
                                @RequestParam(value = "see", required = false, defaultValue = "1") Boolean see);
+
 }

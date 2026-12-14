@@ -1,7 +1,11 @@
 package com.tianji.aigc.service.impl;
 
 import cn.hutool.core.date.DateUtil;
+import cn.hutool.core.util.IdUtil;
+import cn.hutool.core.util.ObjectUtil;
 import com.tianji.aigc.config.SystemPromptConfig;
+import com.tianji.aigc.config.ToolResultHolder;
+import com.tianji.aigc.constants.Constant;
 import com.tianji.aigc.enums.ChatEventTypeEnum;
 import com.tianji.aigc.service.ChatService;
 import com.tianji.aigc.vo.ChatEventVO;
@@ -30,6 +34,10 @@ public class ChatServiceImpl implements ChatService {
     private static final String GENERATE_KEY_PREFIX = "aigc:chat:generate:";
     private static final Duration GENERATE_TTL = Duration.ofMinutes(10);
 
+    public static final ChatEventVO STOP_EVENT = ChatEventVO.builder()
+            .eventType(ChatEventTypeEnum.STOP.getValue())
+            .build();
+
     private final ChatMemory chatMemory;
     private final StringRedisTemplate stringRedisTemplate;
     private final SystemPromptConfig systemPromptConfig;
@@ -48,6 +56,8 @@ public class ChatServiceImpl implements ChatService {
         String key = GENERATE_KEY_PREFIX + sessionId;
         // 大模型输出内容的缓存器，用于在输出中断后的数据存储
         StringBuilder outputBuilder = new StringBuilder();
+        // 生成请求id
+        var requestId = IdUtil.fastSimpleUUID();
 
         return this.chatClient.prompt()
                 .system(promptSystem -> promptSystem
@@ -55,6 +65,7 @@ public class ChatServiceImpl implements ChatService {
                         .params(Map.of("now", DateUtil.now()))
                 )
                 .advisors(advisor -> advisor.param(ChatMemory.CONVERSATION_ID, conversationId))
+                .toolContext(Map.of(Constant.REQUEST_ID, requestId)) //通过工具上下文传递参数
                 .user(question)
                 .stream()
                 .chatResponse()
@@ -75,7 +86,21 @@ public class ChatServiceImpl implements ChatService {
                     return ChatEventVO.builder()
                             .eventData(text)
                             .eventType(ChatEventTypeEnum.DATA.getValue()).build();
-                }).concatWith(Flux.just(ChatEventVO.builder().eventType(ChatEventTypeEnum.STOP.getValue()).build()));
+                })
+                .concatWith(Flux.defer(() ->{
+            var result = ToolResultHolder.get(requestId);
+            if (ObjectUtil.isNotEmpty(result)) {
+                ToolResultHolder.remove(requestId);
+                return Flux.just(ChatEventVO.builder()
+                                .eventData(result)
+                                .eventType(ChatEventTypeEnum.PARAM.getValue())
+                                .build(),
+                        STOP_EVENT
+                );
+            }
+            return Flux.just(STOP_EVENT);
+        }));
+
     }
     /**
      * 保存停止输出的记录
