@@ -58,9 +58,9 @@ public class ChatServiceImpl implements ChatService {
                 .user(question)
                 .stream()
                 .chatResponse()
-                .doFirst(() -> stringRedisTemplate.opsForValue().set(key, "1", GENERATE_TTL))// 流式生成开始时将会话id和生成状态放入Map
-                .doOnError(throwable -> stringRedisTemplate.delete(key))// 流式生成发生错误时将会话id和生成状态从Map中移除
-                .doOnComplete(() -> stringRedisTemplate.delete(key))// 流式生成完成时将会话id和生成状态从Map中移除
+                .doFirst(() -> stringRedisTemplate.opsForValue().set(key, "1", GENERATE_TTL))// 流式生成开始时将会话id和生成状态放入Redis
+                .doOnError(throwable -> stringRedisTemplate.delete(key))// 流式生成发生错误时将会话id和生成状态从Redis中移除
+                .doOnComplete(() -> stringRedisTemplate.delete(key))// 流式生成完成时将会话id和生成状态从Redis中移除
                 .doOnCancel(() -> {
                     // 当输出被取消时，保存输出的内容到历史记录中
                     this.saveStopHistoryRecord(conversationId, outputBuilder.toString());

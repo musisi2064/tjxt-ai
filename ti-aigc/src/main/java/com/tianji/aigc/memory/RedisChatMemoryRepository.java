@@ -47,7 +47,6 @@ public class RedisChatMemoryRepository implements ChatMemoryRepository {
         return CollStreamUtil.toList(messages, MessageUtil::toMessage);
     }
 
-    @Transactional
     @Override
     public void saveAll(String conversationId, List<Message> messages) {
         String redisKey = this.getKey(conversationId);
