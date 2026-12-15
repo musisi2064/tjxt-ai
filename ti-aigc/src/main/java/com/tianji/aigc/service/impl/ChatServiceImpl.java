@@ -8,14 +8,18 @@ import com.tianji.aigc.config.ToolResultHolder;
 import com.tianji.aigc.constants.Constant;
 import com.tianji.aigc.enums.ChatEventTypeEnum;
 import com.tianji.aigc.service.ChatService;
+import com.tianji.aigc.service.ChatSessionService;
 import com.tianji.aigc.vo.ChatEventVO;
 import com.tianji.common.utils.UserContext;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.advisor.vectorstore.QuestionAnswerAdvisor;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.vectorstore.SearchRequest;
+import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
@@ -43,7 +47,8 @@ public class ChatServiceImpl implements ChatService {
     private final StringRedisTemplate stringRedisTemplate;
     private final SystemPromptConfig systemPromptConfig;
     private final ChatClient chatClient;
-
+    private final VectorStore vectorStore;
+    private final ChatSessionService chatSessionService;
     /**
      * 聊天
      *
@@ -61,12 +66,24 @@ public class ChatServiceImpl implements ChatService {
         var requestId = IdUtil.fastSimpleUUID();
         // 获取用户id
         var userId = UserContext.getUser();
+
+        QuestionAnswerAdvisor questionAnswerAdvisor = QuestionAnswerAdvisor.builder(this.vectorStore)
+                .searchRequest(SearchRequest.builder()
+                        .topK(5)
+                        .similarityThreshold(0.4)
+                        .build())
+                .build();
+
+        chatSessionService.update(sessionId,question, userId);
+
         return this.chatClient.prompt()
                 .system(promptSystem -> promptSystem
                         .text(this.systemPromptConfig.getChatSystemMessage().get())
                         .params(Map.of("now", DateUtil.now()))
                 )
-                .advisors(advisor -> advisor.param(ChatMemory.CONVERSATION_ID, conversationId))
+                .advisors(advisor -> advisor
+                        .advisors(questionAnswerAdvisor)
+                        .param(ChatMemory.CONVERSATION_ID, conversationId))
                 .toolContext(Map.of(Constant.REQUEST_ID, requestId, Constant.USER_ID, userId)) //通过工具上下文传递参数
                 .user(question)
                 .stream()
@@ -75,15 +92,24 @@ public class ChatServiceImpl implements ChatService {
                 .doOnError(throwable -> stringRedisTemplate.delete(key))// 流式生成发生错误时将会话id和生成状态从Redis中移除
                 .doOnComplete(() -> stringRedisTemplate.delete(key))// 流式生成完成时将会话id和生成状态从Redis中移除
                 .doOnCancel(() -> {
+                    ToolResultHolder.remove(requestId);
                     // 当输出被取消时，保存输出的内容到历史记录中
                     this.saveStopHistoryRecord(conversationId, outputBuilder.toString());
                 })
                 .takeWhile(response -> stringRedisTemplate.hasKey(key))
                 .map(chatResponse ->
                 {
+                    // 获取大模型输出的内容
                     String text = chatResponse.getResult().getOutput().getText();
                     // 追加到输出内容中
                     outputBuilder.append(text);
+
+                    if (chatResponse.getResult().getMetadata().getFinishReason().equals(Constant.STOP)) {
+                        //获取消息id
+                        String messageId = chatResponse.getMetadata().getId();
+                        //将消息id与请求id进行关联
+                        ToolResultHolder.put(messageId, Constant.REQUEST_ID, requestId);
+                    }
 
                     return ChatEventVO.builder()
                             .eventData(text)
@@ -91,6 +117,7 @@ public class ChatServiceImpl implements ChatService {
                 })
                 .concatWith(Flux.defer(() ->{
             var result = ToolResultHolder.get(requestId);
+                    ToolResultHolder.remove(requestId);
             if (ObjectUtil.isNotEmpty(result)) {
                 ToolResultHolder.remove(requestId);
                 return Flux.just(ChatEventVO.builder()
@@ -101,7 +128,8 @@ public class ChatServiceImpl implements ChatService {
                 );
             }
             return Flux.just(STOP_EVENT);
-        }));
+        }))
+                ;
 
     }
     /**

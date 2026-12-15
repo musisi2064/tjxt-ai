@@ -1,13 +1,24 @@
 package com.tianji.aigc.memory;
 
 import cn.hutool.core.bean.BeanUtil;
+import cn.hutool.core.convert.Convert;
+import cn.hutool.core.map.MapUtil;
+import cn.hutool.core.util.ObjectUtil;
 import cn.hutool.json.JSONUtil;
+import com.tianji.aigc.config.ToolResultHolder;
+import com.tianji.aigc.constants.Constant;
 import org.springframework.ai.chat.messages.*;
+
+import java.util.Map;
+
+import static com.tianji.aigc.constants.Constant.ID;
 
 /**
  * 消息转换工具类，提供消息对象与JSON字符串之间的转换功能，主要用于Redis存储格式转换
  */
 public class MessageUtil {
+
+
 
     /**
      * 将Message对象转换为Redis存储格式的JSON字符串
@@ -20,7 +31,16 @@ public class MessageUtil {
         // 设置消息内容
         myMessage.setTextContent(message.getText());
         if (message instanceof AssistantMessage assistantMessage) {
+
             myMessage.setToolCalls(assistantMessage.getToolCalls());
+            String messageId = MapUtil.getStr(message.getMetadata(), ID);
+            String requestId = Convert.toStr(ToolResultHolder.get(messageId, Constant.REQUEST_ID));
+            Map<String, Object> params = ToolResultHolder.get(requestId);
+            if (ObjectUtil.isNotEmpty(params)){
+                myMessage.setParams(params);
+            }
+
+
         }
 
         if (message instanceof ToolResponseMessage toolResponseMessage) {
@@ -52,7 +72,8 @@ public class MessageUtil {
                         .build();
             }
             case ASSISTANT -> {
-                return new AssistantMessage(myMessage.getTextContent(), myMessage.getMetadata(), myMessage.getToolCalls());
+//                return new AssistantMessage(myMessage.getTextContent(), myMessage.getMetadata(), myMessage.getToolCalls());
+                return new MyAssistantMessage(myMessage.getTextContent(), myMessage.getMetadata(), myMessage.getToolCalls(), myMessage.getMedia(), myMessage.getParams());
             }
             case TOOL -> {
                 return new ToolResponseMessage(myMessage.getToolResponses(), myMessage.getMetadata());
