@@ -17,6 +17,8 @@ public class AIProperties {
         private Chat routeAgent;
         private Chat recommendAgent; // 推荐智能体系统提示词
         private Chat buyAgent;
+        private Chat consultAgent;
+        private Chat knowledgeAgent;
 
         @Data
         public static class Chat {
