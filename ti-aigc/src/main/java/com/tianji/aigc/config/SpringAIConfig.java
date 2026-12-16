@@ -32,7 +32,7 @@ public class SpringAIConfig {
                                  CourseTools courseTools, OrderTools orderTools) {  // 日志记录器
         return chatClientBuilder
                 .defaultAdvisors(loggerAdvisor, chatMemoryAdvisor)
-                .defaultTools(courseTools, orderTools)//添加 Advisor 功能增强
+//                .defaultTools(courseTools, orderTools)//添加 Advisor 功能增强
                 .build();
     }
 

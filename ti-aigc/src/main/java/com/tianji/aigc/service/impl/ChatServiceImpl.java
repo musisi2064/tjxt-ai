@@ -9,6 +9,8 @@ import com.tianji.aigc.constants.Constant;
 import com.tianji.aigc.enums.ChatEventTypeEnum;
 import com.tianji.aigc.service.ChatService;
 import com.tianji.aigc.service.ChatSessionService;
+import com.tianji.aigc.tools.CourseTools;
+import com.tianji.aigc.tools.OrderTools;
 import com.tianji.aigc.vo.ChatEventVO;
 import com.tianji.common.utils.UserContext;
 import lombok.Data;
@@ -49,6 +51,9 @@ public class ChatServiceImpl implements ChatService {
     private final ChatClient chatClient;
     private final VectorStore vectorStore;
     private final ChatSessionService chatSessionService;
+    private final CourseTools courseTools;
+    private final OrderTools orderTools;
+
     /**
      * 聊天
      *
@@ -66,7 +71,7 @@ public class ChatServiceImpl implements ChatService {
         var requestId = IdUtil.fastSimpleUUID();
         // 获取用户id
         var userId = UserContext.getUser();
-
+        // 创建QuestionAnswerAdvisor，用于知识库查询
         QuestionAnswerAdvisor questionAnswerAdvisor = QuestionAnswerAdvisor.builder(this.vectorStore)
                 .searchRequest(SearchRequest.builder()
                         .topK(5)
@@ -84,6 +89,7 @@ public class ChatServiceImpl implements ChatService {
                 .advisors(advisor -> advisor
                         .advisors(questionAnswerAdvisor)
                         .param(ChatMemory.CONVERSATION_ID, conversationId))
+                .tools(courseTools, orderTools)
                 .toolContext(Map.of(Constant.REQUEST_ID, requestId, Constant.USER_ID, userId)) //通过工具上下文传递参数
                 .user(question)
                 .stream()
