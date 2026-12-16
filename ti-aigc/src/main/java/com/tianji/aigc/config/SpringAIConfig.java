@@ -15,6 +15,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 
 @Configuration
 public class SpringAIConfig {
@@ -24,6 +25,7 @@ public class SpringAIConfig {
     /**
      * 配置 ChatClient
      */
+    @Primary
     @Bean
     public ChatClient chatClient(ChatClient.Builder chatClientBuilder,
                                  Advisor loggerAdvisor, Advisor chatMemoryAdvisor,
@@ -32,6 +34,14 @@ public class SpringAIConfig {
                 .defaultAdvisors(loggerAdvisor, chatMemoryAdvisor)
                 .defaultTools(courseTools, orderTools)//添加 Advisor 功能增强
                 .build();
+    }
+
+    /**
+     * 会话标题生成专用：不带 ChatMemory Advisor，也不带工具，避免污染会话记忆
+     */
+    @Bean
+    public ChatClient titleChatClient(ChatClient.Builder chatClientBuilder) {
+        return chatClientBuilder.build();
     }
 
     /**

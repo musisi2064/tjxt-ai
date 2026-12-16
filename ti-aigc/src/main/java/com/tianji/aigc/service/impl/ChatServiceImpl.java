@@ -129,6 +129,9 @@ public class ChatServiceImpl implements ChatService {
             }
             return Flux.just(STOP_EVENT);
         }))
+                // 流正常结束或用户停止后，异步总结整段会话生成标题
+                .doOnComplete(() -> this.chatSessionService.generateTitleAsync(
+                        sessionId, userId, question, outputBuilder.toString()))
                 ;
 
     }

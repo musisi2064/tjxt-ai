@@ -11,7 +11,9 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.alibaba.cloud.ai.dashscope.chat.DashScopeChatOptions;
 import com.tianji.aigc.config.SessionProperties;
+import com.tianji.aigc.constants.Constant;
 import com.tianji.aigc.entity.ChatSession;
 import com.tianji.aigc.enums.MessageTypeEnum;
 import com.tianji.aigc.mapper.ChatSessionMapper;
@@ -22,14 +24,18 @@ import com.tianji.aigc.vo.ChatSessionVO;
 import com.tianji.aigc.vo.MessageVO;
 import com.tianji.aigc.vo.SessionVO;
 import com.tianji.common.utils.UserContext;
+import jakarta.annotation.Resource;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.MessageType;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -42,6 +48,16 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
 
     private final SessionProperties sessionProperties;
     private final ChatMemory chatMemory;
+
+    @Resource(name = "titleChatClient")
+    private ChatClient titleChatClient;
+
+    @Resource
+    private StringRedisTemplate stringRedisTemplate;
+
+    private static final String TITLE_LOCK_PREFIX = "aigc:chat:title:";
+    private static final Duration TITLE_LOCK_TTL = Duration.ofSeconds(30);
+    private static final int TITLE_MAX_LEN = 20;
 
     @Override
     public SessionVO createSession(Integer num) {
@@ -56,6 +72,7 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         var chatSession = ChatSession.builder()
                 .sessionId(sessionVO.getSessionId())
                 .userId(UserContext.getUser())
+                .title(Constant.DEFAULT_TITLE)
                 .build();
         super.save(chatSession);
 
@@ -95,10 +112,10 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
     }
 
     /**
-     * 更新会话更新时间
+     * 更新会话更新时间（标题由 generateTitleAsync 异步总结生成）
      *
      * @param sessionId 会话ID，用于标识特定的聊天会话
-     * @param title     新的会话标题，如果为空则不进行更新
+     * @param title     保留参数，不再直接作为标题
      * @param userId    用户ID
      */
     @Async
@@ -114,10 +131,6 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         }
         //获取会话列表的第一条消息数据
         ChatSession chatSession = chatSessionList.get(0);
-        if (StrUtil.isEmpty(chatSession.getTitle()) && StrUtil.isNotEmpty(title)) {
-            //把会话标题长度限制在100个字符以内
-            chatSession.setTitle(StrUtil.sub(title, 0, 100));
-        }
         //更新会话更新时间
         chatSession.setUpdateTime(LocalDateTime.now());
         //更新数据
@@ -202,5 +215,114 @@ public class ChatSessionServiceImpl extends ServiceImpl<ChatSessionMapper, ChatS
         //标题0到100个字符
 
         super.update(updateWrapper.set(ChatSession::getTitle, StrUtil.sub(title, 0, 100)));
+    }
+
+    /**
+     * 异步根据整段会话内容生成标题（仅当标题为空或仍为占位标题时写入，不覆盖用户手动改过的标题）
+     */
+    @Async
+    @Override
+    public void generateTitleAsync(String sessionId, Long userId, String question, String answer) {
+        //1. 分布式锁，防止同一会话并发重复触发
+        String lockKey = TITLE_LOCK_PREFIX + sessionId;
+        Boolean locked = stringRedisTemplate.opsForValue().setIfAbsent(lockKey, "1", TITLE_LOCK_TTL);
+        if (!Boolean.TRUE.equals(locked)) {
+            return;
+        }
+        try {
+            //2. 已有真实标题（已生成过或用户手动改过）则直接退出
+            ChatSession session = super.lambdaQuery()
+                    .eq(ChatSession::getSessionId, sessionId)
+                    .eq(ChatSession::getUserId, userId)
+                    .one();
+            if (session == null || (StrUtil.isNotBlank(session.getTitle())
+                    && !Constant.DEFAULT_TITLE.equals(session.getTitle()))) {
+                return;
+            }
+
+            //3. 拼接会话内容：历史消息 + 本轮回答兜底
+            String conversation = buildConversation(sessionId, userId, answer);
+
+            //4. 调用独立的标题生成 ChatClient
+            String raw = titleChatClient.prompt()
+                    .system(Constant.TITLE_SYSTEM_PROMPT)
+                    .user(u -> u.text("会话内容：\n<conversation>\n{conversation}\n</conversation>")
+                            .param("conversation", conversation))
+                    .options(DashScopeChatOptions.builder().withTemperature(0.0).withMaxToken(40).build())
+                    .call()
+                    .content();
+
+            //5. 清洗 + 失败兜底
+            String title = cleanTitle(raw);
+            if (StrUtil.isBlank(title)) {
+                title = StrUtil.sub(StrUtil.blankToDefault(question, Constant.DEFAULT_TITLE), 0, TITLE_MAX_LEN);
+            }
+
+            //6. 条件回写：只写 title，不覆盖用户手动改过的标题，也不动 updateTime
+            super.lambdaUpdate()
+                    .eq(ChatSession::getSessionId, sessionId)
+                    .eq(ChatSession::getUserId, userId)
+                    .and(w -> w.isNull(ChatSession::getTitle)
+                            .or().eq(ChatSession::getTitle, "")
+                            .or().eq(ChatSession::getTitle, Constant.DEFAULT_TITLE))
+                    .set(ChatSession::getTitle, StrUtil.sub(title, 0, 100))
+                    .update();
+        } catch (Exception e) {
+            log.error("生成会话标题失败，sessionId={}", sessionId, e);
+        } finally {
+            stringRedisTemplate.delete(lockKey);
+        }
+    }
+
+    /**
+     * 拼出用于生成标题的会话文本
+     */
+    private String buildConversation(String sessionId, Long userId, String answer) {
+        // 异步线程里 UserContext 为空，不能调用 ChatService.getConversationId(sessionId)，直接按规则拼
+        String conversationId = userId + "_" + sessionId;
+        List<Message> messageList = chatMemory.get(conversationId);
+
+        StringBuilder sb = new StringBuilder();
+        String lastAssistantText = null;
+        if (CollUtil.isNotEmpty(messageList)) {
+            for (Message message : messageList) {
+                if (message.getMessageType() == MessageType.USER) {
+                    String text = StrUtil.sub(StrUtil.blankToDefault(message.getText(), "").trim(), 0, 300);
+                    if (StrUtil.isNotBlank(text)) {
+                        sb.append("用户：").append(text).append('\n');
+                    }
+                } else if (message.getMessageType() == MessageType.ASSISTANT) {
+                    String text = StrUtil.blankToDefault(message.getText(), "").trim();
+                    if (StrUtil.isBlank(text)) {
+                        continue;
+                    }
+                    lastAssistantText = text;
+                    sb.append("助手：").append(StrUtil.sub(text, 0, 100)).append('\n');
+                }
+            }
+        }
+        // 流刚结束时本轮 assistant 回复可能还没写入记忆，用 outputBuilder 的完整回答补齐
+        if (StrUtil.isNotBlank(answer) && !StrUtil.equals(answer.trim(), lastAssistantText)) {
+            sb.append("助手：").append(StrUtil.sub(answer.trim(), 0, 100)).append('\n');
+        }
+        return StrUtil.sub(sb.toString(), 0, 3000);
+    }
+
+    /**
+     * 清洗模型返回的标题：去换行、引号、书名号、前缀，并截断到 20 字以内
+     */
+    private String cleanTitle(String raw) {
+        if (StrUtil.isBlank(raw)) {
+            return null;
+        }
+        String t = raw.replaceAll("[\\r\\n]+", " ").trim();
+        t = t.replaceAll("^[\\s\"“”'‘’《》【】]+", "");
+        t = t.replaceAll("[\\s\"“”'‘’《》【】]+$", "");
+        t = StrUtil.removePrefix(t, "标题：").trim();
+        t = StrUtil.removePrefix(t, "标题:").trim();
+        if (StrUtil.isBlank(t)) {
+            return null;
+        }
+        return StrUtil.sub(t, 0, TITLE_MAX_LEN);
     }
 }

@@ -31,10 +31,20 @@ public interface ChatSessionService extends IService<ChatSession> {
      * 更新会话更新时间
      *
      * @param sessionId 会话ID，用于标识特定的聊天会话
-     * @param title     新的会话标题，如果为空则不进行更新
+     * @param title     保留参数（会话标题改由异步总结生成）
      * @param userId    用户ID
      */
     void update(String sessionId, String title, Long userId);
+
+    /**
+     * 异步根据整段会话内容生成标题（仅当标题为空或仍为占位标题时写入）
+     *
+     * @param sessionId 会话ID
+     * @param userId    用户ID
+     * @param question  本轮用户问题
+     * @param answer    本轮助手回答
+     */
+    void generateTitleAsync(String sessionId, Long userId, String question, String answer);
 
     Map<String, List<ChatSessionVO>> queryHistorySession();
 
