@@ -33,7 +33,7 @@ tj:
           group: DEFAULT_GROUP
           timeout-ms: 20000
         routeAgent:
-          data-id: route-agent-chat-message.txt
+          data-id: route-agent-system-message.txt
         recommend-agent:
           data-id: recommend-agent-system-message.txt
         buy-agent:
@@ -45,3 +45,4 @@ tj:
     memory:
       max: 100
       type: MySQL
+    chat-type: ROUTE # ROUTE / ENHANCE / APP

@@ -22,11 +22,16 @@ import reactor.core.publisher.Flux;
 import java.time.Duration;
 import java.util.Map;
 
-import static com.tianji.aigc.service.impl.ChatServiceImpl.STOP_EVENT;
 
 
 @Slf4j
 public abstract class AbstractAgent implements Agent {
+
+    public static final ChatEventVO STOP_EVENT = ChatEventVO.builder()
+            .eventType(ChatEventTypeEnum.STOP.getValue())
+            .build();
+
+
     private static final String GENERATE_KEY_PREFIX = "aigc:chat:generate:";
     private static final Duration GENERATE_TTL = Duration.ofMinutes(10);
     // 大模型输出内容的缓存器，用于在输出中断后的数据存储
